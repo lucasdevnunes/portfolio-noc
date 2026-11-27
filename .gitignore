@@ -1,0 +1,13 @@
+# Segurança extra: nada disso deve ir para o GitHub
+*.pdf
+*.docx
+curriculo*
+gabarito/
+roteiro*
+.env
+*.key
+*credentials*
+
+# Arquivos temporários de exercícios
+teste.txt
+evidencias.txt
