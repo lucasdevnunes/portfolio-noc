@@ -114,3 +114,60 @@
 - Horário de início, sintoma, etapa, evidências, ação tomada, para quem foi escalado e horário da resolução.
 
 **Limitações:** este rascunho cobre um site acessado de fora. Ainda não cobre a análise dos logs do próprio servidor (journalctl, logs do Nginx/Apache), que vou estudar nas próximas semanas.
+
+## 2026-11-29 — Lab: Nginx como proxy reverso — 502 × 504
+
+**Objetivo:** Entender e como diferenciar lentidão de falta de serviço de um site de aplicação por trás de um proxy reverso, visualizando código HTTP, tempo de resposta e logs.
+
+**Hipótese inicial:** com a aplicação lenta, o Nginx desiste no tempo limite e devolve 504. Com a aplicação parada, ele devolve 502 imediatamente, e o log vai mostrar um timeout de conexão.
+
+**Ambiente:** dois contêineres com Docker Compose (arquivos em [`lab-nginx/`](lab-nginx/)):
+- `proxy`: Nginx 1.27, o único exposto (porta 8080 da máquina - 80 do contêiner)
+- `app`: httpbin, uma aplicação Python servida pelo Gunicorn, acessível só através do proxy
+- Limites configurados no Nginx: `proxy_connect_timeout 2s` e `proxy_read_timeout 3s`
+
+**Comando usado em todos os testes:**
+```bash
+curl -s -o /dev/null -w "%{http_code} %{time_total}s\n" http://localhost:8080/<caminho>
+```
+
+**Evidências:**
+
+- **Teste 1 — Linha de base (`/get`):** `200 0.011137s`
+  - O cabeçalho `Server: nginx/1.27.5` mostra que quem responde ao cliente é o proxy. Os cabeçalhos `Access-Control-*` vieram da aplicação, o que prova que a resposta passou por ela.
+- **Teste 2 — Controle (`/delay/2`, abaixo do limite de 3 s):** `200 2.008636s`
+- **Teste 3 — Aplicação lenta (`/delay/5`, acima do limite):** `504 3.018247s`
+  ```text
+  [error] upstream timed out (110: Operation timed out) while reading response header from upstream, ... upstream: "http://172.19.0.2:80/delay/5"
+  ```
+- **Teste 4 — Aplicação parada (`docker compose stop app`, `/get`):** `502 0.003293s`
+  ```text
+  [error] app could not be resolved (2: Server failure), client: 172.19.0.1, ... request: "GET /get HTTP/1.1"
+  ```
+- **Teste 5 — Recuperação (`docker compose start app`, `/get`):** `200 0.018309s`
+  - O `docker compose ps` mostrou `app` "Up 2 minutes" e `proxy` "Up 39 minutes": só a aplicação caiu, o proxy ficou de pé o tempo todo.
+
+**Linha do tempo:**
+
+| Horário (UTC-3) | Evento | Resultado | Fonte |
+|---|---|---|---|
+| 29/11 23:58:22 | `GET /get` (linha de base) | 200 | `access.log` |
+| 30/11 00:05:27 | `GET /delay/2` (controle) | 200 | `access.log` |
+| 30/11 00:05:40 | `GET /delay/5` (app lenta) | 504 | `error.log` + `access.log` |
+| 30/11 00:20:30 | `GET /get` com a app parada | 502 | `error.log` + `access.log` |
+| depois de 00:20:30 | `GET /get` com a app religada | 200 | `curl` |
+
+**Conclusão:**
+- **504:** confirmado. O Nginx conectou, esperou a resposta e desistiu em 3,0 s, que é o `proxy_read_timeout`, e não nos 5 s que a aplicação levaria. O trecho `while reading response header` mostra que a falha foi na espera da resposta.
+- **502:** o código e o tempo imediato se confirmaram, mas errei a causa. Não houve timeout de conexão: o Nginx falhou antes de conectar, porque o DNS interno do Docker não encontrou mais o contêiner parado. O tempo já denunciava o erro: 0,003 s é rápido demais para qualquer timeout.
+- **O que aprendi:** o código depende da etapa em que o proxy falhou. Falha em resolver o nome ou em conectar (porta recusada) dá 502 imediato. Timeout de conexão ou de resposta dá 504, no tempo limite configurado. O `error.log` diz qual foi a etapa.
+
+**Limitações:**
+- Não testei o 502 mais comum na prática, `Connection refused`, que acontece quando o servidor está de pé mas o processo da aplicação morreu. No Docker, parar o contêiner remove o nome do DNS, então a falha aconteceu uma etapa antes.
+- Não testei o timeout de conexão (504 `while connecting to upstream`).
+- Tudo rodou numa única máquina, sem latência de rede real entre o proxy e a aplicação.
+
+**Lições:**
+- Em NOC, um 502 ou 504 diz que o proxy está de pé e o problema está atrás dele. A linha do `error.log` diz onde está o problema e para quem escalar.
+- O tempo de resposta também é evidência, não só o código.
+- O incidente só termina quando a recuperação é comprovada e comparada com a linha de base.

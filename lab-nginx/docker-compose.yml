@@ -1,0 +1,14 @@
+services:
+  app:
+    image: kennethreitz/httpbin:latest
+    container_name: app
+
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: proxy
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - app
