@@ -11,3 +11,6 @@ roteiro*
 # Arquivos temporários de exercícios
 teste.txt
 evidencias.txt
+
+# Logs gerados pelos scripts
+*.log
